@@ -1,6 +1,6 @@
 # Tool reference
 
-176 tools, split across two layers. Works on UE 5.0+ — version-dependent tools are marked; `ue_status` reports the running engine's `capabilities`.
+184 tools, split across two layers. Works on UE 5.0+ — version-dependent tools are marked; `ue_status` reports the running engine's `capabilities`.
 
 **Local layer** — runs as a process on your machine. Finds engines, creates
 projects, opens and closes the editor, compiles C++, packages the game,
@@ -158,6 +158,22 @@ really do create and wire the nodes.
 | `ue_create_material` | `package_path`, `name`, `textures`, `scalars`, `two_sided` | Creates a material and connects textures to PBR channels (`base_color`, `normal`, `roughness`, `metallic`, `ambient_occlusion`, `emissive`, `opacity`). Use the key `"auto"` to infer the channel from the filename — this matches the ambientCG and Poly Haven naming, so downloaded assets wire themselves up. Normal maps get sRGB off and the right sampler type. |
 | `ue_create_material_instance` | `package_path`, `name`, `parent_path`, `parameters` | Material Instance from a parent material. A number is a scalar, `{"r","g","b"}` a colour, a bool a static switch, a `/Game/...` path a texture. |
 | `ue_assign_material` | `label`, `material_path`, `slot`, `component` | Assigns a material to a placed actor. |
+
+## Data, input, assets and look (editor)
+
+| Tool | Parameters | What it does |
+|---|---|---|
+| `ue_datatable` | `action`, `path`, `row_struct`, `row`, `values`, `file` | Data Tables: `create` (with the row struct), `info`, `set_row` (add or update), `remove_row`, `import` (CSV/JSON file), `export` (JSON file). Saves after every change. |
+| `ue_enhanced_input` | `action`, `path`, `value_type`, `context`, `input_action`, `key`, `modifiers`, `triggers` | Enhanced Input: `create_action` (bool/axis1d/axis2d/axis3d), `create_context`, `map` (key → action, with `negate`, `swizzle`, `dead_zone`, `scalar`, `smooth` modifiers and `pressed`/`released`/`hold`/`tap`/`down` triggers), `unmap`, `info`. Handles the 5.0–5.3 and 5.4+ mapping layouts. |
+| `ue_static_mesh_settings` | `path`, `nanite`, `collision`, `simple_collision`, `lightmap_resolution`, `convex_hulls` | Nanite on/off, collision complexity, simple collision (box, sphere, capsule, k-DOP, convex decomposition, remove), lightmap resolution; returns the state (LODs, collision count). |
+| `ue_texture_settings` | `paths`, `compression`, `srgb`, `max_size`, `lod_group`, `mips` | Compression (normal, mask, grayscale, hdr, ui, bc7…), sRGB, max size, LOD group, mip generation on one or more textures. |
+| `ue_asset_references` | `path`, `include_engine` | Dependencies and referencers from the Asset Registry (hard and soft), with `safe_to_delete`. |
+| `ue_fix_redirectors` | `folder` | Fixes up the ObjectRedirectors left by renames and moves, like "Fix Up Redirectors". |
+| `ue_post_process` | `settings`, `label`, `unbound`, `priority` | Level look through a Post Process Volume (created if missing): exposure, bloom, vignette, saturation, contrast, temperature, grain, motion blur… Each value also enables its override; unknown keys go to `failed`. |
+| `ue_material_graph` | `action`, `material`, `node`, `node_class`, `x`, `y`, `params`, `from_node`, `from_output`, `to_node`, `to_input`, `property` | Material graph node by node: `add_node`, `set`, `connect`, `connect_property` (to base_color, roughness, emissive_color…), `remove`, `info`. Nodes are addressed by a name you choose; the material is recompiled and saved. |
+
+Added in 0.13.0 after a comparison with ChiR24/Unreal_mcp, UEAgent and aadeshrao123/Unreal-MCP.
+Not yet validated against a live editor.
 
 ## Console and rendering
 

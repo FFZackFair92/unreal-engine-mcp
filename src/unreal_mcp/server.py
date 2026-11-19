@@ -3706,6 +3706,175 @@ async def ue_open_asset(path: str) -> dict:
     return await run(f"result = mcp_open_asset({lit(path)})")
 
 
+# =================================================== FASE 16: dati, input, asset, look
+#
+# Parità con ChiR24/Unreal_mcp, UEAgent e aadeshrao123/Unreal-MCP sulle aree che qui
+# mancavano: Data Table, Enhanced Input, impostazioni di mesh e texture, riferimenti
+# tra asset, redirector, post process e grafo materiale nodo per nodo.
+
+
+@mcp.tool()
+async def ue_datatable(
+    action: str,
+    path: str,
+    row_struct: str | None = None,
+    row: str | None = None,
+    values: dict | None = None,
+    file: str | None = None,
+) -> dict:
+    """Data Table (oggetti, nemici, dialoghi, livelli di gioco in tabella).
+
+    action: create (con row_struct, es. "/Game/Data/S_Item.S_Item"), info (righe e
+    colonne), set_row (aggiunge o aggiorna la riga `row` con `values`, es.
+    {"Damage": 12, "Name_IT": "Spada"}), remove_row, import (file CSV o JSON con le
+    intestazioni della struct), export (JSON su `file`). Ogni modifica salva l'asset.
+    """
+    return await run(
+        f"result = mcp_datatable({lit(action)}, {lit(path)}, {lit(row_struct)}, {lit(row)}, "
+        f"{lit(values)}, {lit(file)})"
+    )
+
+
+@mcp.tool()
+async def ue_enhanced_input(
+    action: str,
+    path: str | None = None,
+    value_type: str = "bool",
+    context: str | None = None,
+    input_action: str | None = None,
+    key: str | None = None,
+    modifiers: list[str] | None = None,
+    triggers: list[str] | None = None,
+) -> dict:
+    """Enhanced Input senza aprire l'editor degli asset.
+
+    action: create_action (path + value_type: bool, axis1d, axis2d, axis3d),
+    create_context (path di un Input Mapping Context), map (context + input_action +
+    key, es. "W", "SpaceBar", "Gamepad_LeftX", "LeftMouseButton"; modifiers: negate,
+    swizzle, dead_zone, scalar, smooth; triggers: pressed, released, hold, tap, down),
+    unmap, info (tutte le mappature del contesto). Classico WASD: map W, S con
+    ["negate"], D con ["swizzle"], A con ["swizzle", "negate"] su un'azione axis2d.
+    """
+    return await run(
+        f"result = mcp_enhanced_input({lit(action)}, {lit(path)}, {lit(value_type)}, {lit(context)}, "
+        f"{lit(input_action)}, {lit(key)}, {lit(modifiers)}, {lit(triggers)})"
+    )
+
+
+@mcp.tool()
+async def ue_static_mesh_settings(
+    path: str,
+    nanite: bool | None = None,
+    collision: str | None = None,
+    simple_collision: str | None = None,
+    lightmap_resolution: int | None = None,
+    convex_hulls: int = 4,
+) -> dict:
+    """Impostazioni di una Static Mesh e lettura dello stato.
+
+    nanite: accende/spegne Nanite. collision: default, simple_and_complex,
+    simple_as_complex, complex_as_simple. simple_collision: box, sphere, capsule,
+    ndop10_x, ndop18, ndop26, convex (convex_hulls scafi), remove.
+    lightmap_resolution: es. 64, 128. Senza argomenti restituisce solo lo stato
+    (Nanite, LOD, collisioni semplici, complessità, lightmap).
+    """
+    return await run(
+        f"result = mcp_static_mesh_settings({lit(path)}, {lit(nanite)}, {lit(collision)}, "
+        f"{lit(simple_collision)}, {lit(lightmap_resolution)}, {lit(convex_hulls)})"
+    )
+
+
+@mcp.tool()
+async def ue_texture_settings(
+    paths: list[str],
+    compression: str | None = None,
+    srgb: bool | None = None,
+    max_size: int | None = None,
+    lod_group: str | None = None,
+    mips: str | None = None,
+) -> dict:
+    """Impostazioni di una o più texture importate.
+
+    compression: default, normal, mask (ORM/ARM), grayscale, hdr, ui, alpha, bc7,
+    displacement. srgb: False per maschere e normal. max_size: es. 2048.
+    lod_group: world, world_normal, character, ui, skybox, vehicle, weapon, effects.
+    mips: from_group, none (UI), sharpen, blur, simple.
+    """
+    return await run(
+        f"result = mcp_texture_settings({lit(paths)}, {lit(compression)}, {lit(srgb)}, "
+        f"{lit(max_size)}, {lit(lod_group)}, {lit(mips)})"
+    )
+
+
+@mcp.tool()
+async def ue_asset_references(path: str, include_engine: bool = False) -> dict:
+    """Da cosa dipende un asset e chi lo usa (Asset Registry, riferimenti hard e soft).
+
+    `safe_to_delete` è True se nessun asset del progetto lo referenzia. Con
+    include_engine=True mostra anche le dipendenze da /Engine e /Script.
+    """
+    return await run(f"result = mcp_asset_references({lit(path)}, {bool(include_engine)})")
+
+
+@mcp.tool()
+async def ue_fix_redirectors(folder: str = "/Game") -> dict:
+    """Sistema i redirector lasciati da rinomine e spostamenti (come "Fix Up
+    Redirectors" nel Content Browser) in una cartella e sottocartelle."""
+    return await run(f"result = mcp_fix_redirectors({lit(folder)})")
+
+
+@mcp.tool()
+async def ue_post_process(
+    settings: dict,
+    label: str = "MCP_PostProcess",
+    unbound: bool = True,
+    priority: float | None = None,
+) -> dict:
+    """Il look del livello con un Post Process Volume (creato se manca, infinito di default).
+
+    settings con nomi brevi o della Python API: exposure, exposure_min, exposure_max,
+    bloom, vignette, saturation, contrast, gamma (numero o [r, g, b, a]),
+    temperature, tint, grain, chromatic_aberration, motion_blur, ao, oppure
+    qualsiasi proprietà di PostProcessSettings (es. "lumen_scene_lighting_quality").
+    Ogni valore accende il suo override. Le chiavi sbagliate finiscono in `failed`.
+    """
+    return await run(
+        f"result = mcp_post_process({lit(settings)}, {lit(label)}, {bool(unbound)}, {lit(priority)})"
+    )
+
+
+@mcp.tool()
+async def ue_material_graph(
+    action: str,
+    material: str,
+    node: str | None = None,
+    node_class: str | None = None,
+    x: int = -400,
+    y: int = 0,
+    params: dict | None = None,
+    from_node: str | None = None,
+    from_output: str = "",
+    to_node: str | None = None,
+    to_input: str = "",
+    property: str | None = None,
+) -> dict:
+    """Grafo di un materiale nodo per nodo (oltre a ue_create_material).
+
+    action: add_node (node = un nome tuo, node_class es. "Constant3Vector",
+    "Multiply", "Lerp", "TextureSample", "ScalarParameter", "Time", "Sine";
+    params es. {"constant": [1, 0, 0, 1]}), set (params di un nodo), connect
+    (from_node.from_output -> to_node.to_input, es. "A", "B", "Alpha"; vuoto =
+    uscita/ingresso principale), connect_property (from_node -> base_color,
+    roughness, metallic, normal, emissive_color, opacity...), remove, info.
+    Dopo ogni modifica il materiale viene ricompilato e salvato.
+    """
+    return await run(
+        f"result = mcp_material_graph({lit(action)}, {lit(material)}, {lit(node)}, {lit(node_class)}, "
+        f"{int(x)}, {int(y)}, {lit(params)}, {lit(from_node)}, {lit(from_output)}, {lit(to_node)}, "
+        f"{lit(to_input)}, {lit(property)})"
+    )
+
+
 # ========================================================================== FLOW
 #
 # Un flow è una lista di chiamate a tool descritta in YAML (o JSON) ed eseguita

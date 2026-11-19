@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — dati, input, asset e look (fase 16)
+
+Secondo confronto con ChiR24/Unreal_mcp, UEAgent (1.500+ tool, plugin nell'editor) e
+aadeshrao123/Unreal-MCP (280 comandi): le aree che qui mancavano. 8 tool nuovi, 184 in tutto.
+
+- `ue_datatable`: create, info, set_row, remove_row, import CSV/JSON, export JSON.
+- `ue_enhanced_input`: Input Action e Mapping Context, mappature con modificatori e trigger
+  (layout 5.0–5.3 e 5.4+).
+- `ue_static_mesh_settings`: Nanite, complessità e forme delle collisioni, lightmap.
+- `ue_texture_settings`: compressione, sRGB, dimensione massima, gruppo LOD, mip.
+- `ue_asset_references` e `ue_fix_redirectors`.
+- `ue_post_process`: Post Process Volume con nomi brevi e override automatici.
+- `ue_material_graph`: grafo materiale nodo per nodo (nodi con un nome scelto dall'agente).
+
+Coperti da `tests/test_fase16.py` contro `fake_unreal`; non ancora provati su un editor vero.
+
 Attori e livelli: quello che c'era in [ChiR24/Unreal_mcp](https://github.com/ChiR24/Unreal_mcp)
 e mancava qui. 14 tool nuovi, 176 in tutto.
 

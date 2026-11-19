@@ -5551,3 +5551,481 @@ def mcp_open_asset(path):
         raise ValueError("Asset non trovato: %s" % path)
     unreal.get_editor_subsystem(unreal.AssetEditorSubsystem).open_editor_for_assets([asset])
     return {"opened": path}
+
+
+# ------------------------------------------------------- fase 16: dati, input, asset, look
+# Parità con ChiR24/Unreal_mcp, UEAgent e aadeshrao123/Unreal-MCP: Data Table,
+# Enhanced Input, impostazioni di mesh e texture, riferimenti tra asset,
+# redirector, post process e grafo materiale nodo per nodo.
+
+
+def _mcp_split_asset(path):
+    path = _mcp_normalizza_path_asset(path)
+    pacchetto, nome = path.rsplit("/", 1)
+    return path, pacchetto, nome
+
+
+def _mcp_load(path, kind=None):
+    path = _mcp_normalizza_path_asset(path)
+    asset = mcp_asset_lib().load_asset(path) if mcp_asset_lib().does_asset_exist(path) else None
+    if asset is None:
+        raise ValueError("Asset non trovato: %s" % path)
+    if kind is not None and not isinstance(asset, kind):
+        raise ValueError("%s non e' un %s" % (path, getattr(kind, "__name__", kind)))
+    return asset
+
+
+def _mcp_dt_rows(dt):
+    testo = unreal.DataTableFunctionLibrary.export_data_table_to_json_string(dt)
+    righe = json.loads(testo or "[]")
+    return righe if isinstance(righe, list) else []
+
+
+def mcp_datatable(action, path, row_struct=None, row=None, values=None, file=None):
+    """Data Table: create (con la struct delle righe), info, set_row (aggiunge o aggiorna),
+    remove_row, import (CSV o JSON da file), export (JSON su file)."""
+    if action == "create":
+        full, pacchetto, nome = _mcp_split_asset(path)
+        if mcp_asset_lib().does_asset_exist(full):
+            return {"path": full, "created": False, "reason": "esiste già"}
+        struct = unreal.load_object(None, str(row_struct)) if row_struct else None
+        if struct is None:
+            raise ValueError(
+                "row_struct non trovata: %r (es. '/Game/Data/S_Item.S_Item' o "
+                "'/Script/Engine.TableRowBase')" % row_struct
+            )
+        factory = unreal.DataTableFactory()
+        factory.set_editor_property("struct", struct)
+        dt = mcp_asset_tools().create_asset(nome, pacchetto, unreal.DataTable, factory)
+        if dt is None:
+            raise RuntimeError("Creazione della Data Table '%s' fallita." % full)
+        mcp_asset_lib().save_asset(full)
+        return {"path": full, "created": True, "row_struct": str(row_struct)}
+
+    dt = _mcp_load(path, unreal.DataTable)
+    full = _mcp_normalizza_path_asset(path)
+    if action == "info":
+        righe = _mcp_dt_rows(dt)
+        return {"path": full, "rows": len(righe), "names": [r.get("Name") for r in righe][:500],
+                "first": righe[:5], "columns": sorted({k for r in righe for k in r if k != "Name"})}
+    with mcp_transaction("MCP: Data Table %s" % full.rsplit("/", 1)[-1]):
+        if action in ("set_row", "remove_row"):
+            if not row:
+                raise ValueError("serve row (il nome della riga)")
+            righe = _mcp_dt_rows(dt)
+            esistente = next((r for r in righe if r.get("Name") == row), None)
+            if action == "remove_row":
+                if esistente is None:
+                    raise ValueError("Riga '%s' non trovata in %s" % (row, full))
+                righe.remove(esistente)
+            elif esistente is None:
+                righe.append(dict(values or {}, Name=row))
+            else:
+                esistente.update(values or {})
+            ok = unreal.DataTableFunctionLibrary.fill_data_table_from_json_string(dt, json.dumps(righe))
+            if ok is False:
+                raise RuntimeError("Unreal ha rifiutato le righe: controlla nomi e tipi delle colonne")
+        elif action == "import":
+            percorso = os.path.abspath(os.path.expanduser(str(file or "")))
+            if not os.path.isfile(percorso):
+                raise ValueError("File non trovato: %s" % percorso)
+            lib = unreal.DataTableFunctionLibrary
+            ok = (lib.fill_data_table_from_csv_file(dt, percorso) if percorso.lower().endswith(".csv")
+                  else lib.fill_data_table_from_json_file(dt, percorso))
+            if ok is False:
+                raise RuntimeError("Import fallito: intestazioni o tipi non combaciano con la struct")
+        elif action == "export":
+            percorso = os.path.abspath(os.path.expanduser(str(file or "")))
+            if not os.path.isdir(os.path.dirname(percorso)):
+                raise ValueError("Cartella non trovata: %s" % os.path.dirname(percorso))
+            with open(percorso, "w", encoding="utf-8") as fh:
+                fh.write(unreal.DataTableFunctionLibrary.export_data_table_to_json_string(dt))
+            return {"path": full, "file": percorso, "rows": len(_mcp_dt_rows(dt))}
+        else:
+            raise ValueError("action: create | info | set_row | remove_row | import | export")
+    mcp_asset_lib().save_asset(full)
+    righe = _mcp_dt_rows(dt)
+    return {"path": full, "action": action, "rows": len(righe), "names": [r.get("Name") for r in righe][:200]}
+
+
+_MCP_INPUT_TYPES = {"bool": "BOOLEAN", "boolean": "BOOLEAN", "axis1d": "AXIS1D", "float": "AXIS1D",
+                    "axis2d": "AXIS2D", "vector2d": "AXIS2D", "axis3d": "AXIS3D", "vector": "AXIS3D"}
+_MCP_INPUT_MODIFIERS = {"negate": "InputModifierNegate", "swizzle": "InputModifierSwizzleAxis",
+                        "dead_zone": "InputModifierDeadZone", "scalar": "InputModifierScalar",
+                        "smooth": "InputModifierSmooth"}
+_MCP_INPUT_TRIGGERS = {"pressed": "InputTriggerPressed", "released": "InputTriggerReleased",
+                       "hold": "InputTriggerHold", "tap": "InputTriggerTap", "down": "InputTriggerDown"}
+
+
+def _mcp_key(nome):
+    chiave = unreal.Key()
+    chiave.set_editor_property("key_name", unreal.Name(str(nome)))
+    return chiave
+
+
+def _mcp_imc_mappings(imc):
+    """Le mappature di un Input Mapping Context, sia nel layout 5.0-5.3 sia in quello 5.4+."""
+    for nome in ("mappings",):
+        try:
+            valore = imc.get_editor_property(nome)
+            if valore is not None:
+                return list(valore), nome
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        default = imc.get_editor_property("default_key_mappings")
+        return list(default.get_editor_property("mappings")), "default_key_mappings"
+    except Exception:  # noqa: BLE001
+        return [], None
+
+
+def _mcp_imc_store(imc, mappings, where):
+    if where == "default_key_mappings":
+        default = imc.get_editor_property("default_key_mappings")
+        default.set_editor_property("mappings", mappings)
+        imc.set_editor_property("default_key_mappings", default)
+    elif where:
+        imc.set_editor_property(where, mappings)
+
+
+def _mcp_mapping_view(m):
+    azione = m.get_editor_property("action")
+    chiave = m.get_editor_property("key")
+    nome_chiave = chiave.get_editor_property("key_name") if chiave is not None else None
+    return {
+        "action": azione.get_path_name().split(".")[0] if azione is not None else None,
+        "key": str(nome_chiave) if nome_chiave is not None else None,
+        "modifiers": [type(x).__name__ if not hasattr(x, "get_class") else x.get_class().get_name()
+                      for x in (m.get_editor_property("modifiers") or [])],
+        "triggers": [type(x).__name__ if not hasattr(x, "get_class") else x.get_class().get_name()
+                     for x in (m.get_editor_property("triggers") or [])],
+    }
+
+
+def mcp_enhanced_input(action, path=None, value_type="bool", context=None, input_action=None, key=None,
+                       modifiers=None, triggers=None):
+    """Enhanced Input: create_action, create_context, map (tasto -> azione con modificatori e
+    trigger), unmap, info."""
+    if action in ("create_action", "create_context"):
+        full, pacchetto, nome = _mcp_split_asset(path)
+        if mcp_asset_lib().does_asset_exist(full):
+            return {"path": full, "created": False, "reason": "esiste già"}
+        if action == "create_action":
+            tipo = _MCP_INPUT_TYPES.get(str(value_type).lower())
+            if tipo is None:
+                raise ValueError("value_type: %s" % ", ".join(sorted(_MCP_INPUT_TYPES)))
+            asset = mcp_asset_tools().create_asset(nome, pacchetto, unreal.InputAction, unreal.InputAction_Factory())
+            asset.set_editor_property("value_type", getattr(unreal.InputActionValueType, tipo))
+        else:
+            asset = mcp_asset_tools().create_asset(
+                nome, pacchetto, unreal.InputMappingContext, unreal.InputMappingContext_Factory()
+            )
+        if asset is None:
+            raise RuntimeError("Creazione di '%s' fallita (plugin Enhanced Input attivo?)" % full)
+        mcp_asset_lib().save_asset(full)
+        return {"path": full, "created": True, **({"value_type": tipo.lower()} if action == "create_action" else {})}
+
+    imc = _mcp_load(context or path, unreal.InputMappingContext)
+    full = _mcp_normalizza_path_asset(context or path)
+    if action == "info":
+        mappings, _ = _mcp_imc_mappings(imc)
+        return {"context": full, "mappings": [_mcp_mapping_view(m) for m in mappings]}
+    azione = _mcp_load(input_action, unreal.InputAction)
+    if not key:
+        raise ValueError("serve key, es. 'W', 'SpaceBar', 'Gamepad_LeftX', 'LeftMouseButton'")
+    with mcp_transaction("MCP: input %s" % key):
+        if action == "unmap":
+            imc.unmap_key(azione, _mcp_key(key))
+        elif action == "map":
+            mods, trigs = [], []
+            for nome in modifiers or []:
+                cls = getattr(unreal, _MCP_INPUT_MODIFIERS.get(str(nome).lower(), str(nome)), None)
+                if cls is None:
+                    raise ValueError("modificatore sconosciuto: %s (%s)" % (nome, ", ".join(_MCP_INPUT_MODIFIERS)))
+                mods.append(unreal.new_object(cls, outer=imc))
+            for nome in triggers or []:
+                cls = getattr(unreal, _MCP_INPUT_TRIGGERS.get(str(nome).lower(), str(nome)), None)
+                if cls is None:
+                    raise ValueError("trigger sconosciuto: %s (%s)" % (nome, ", ".join(_MCP_INPUT_TRIGGERS)))
+                trigs.append(unreal.new_object(cls, outer=imc))
+            imc.map_key(azione, _mcp_key(key))
+            if mods or trigs:
+                mappings, where = _mcp_imc_mappings(imc)
+                for m in reversed(mappings):
+                    vista = _mcp_mapping_view(m)
+                    if vista["key"] == str(key) and m.get_editor_property("action") == azione:
+                        if mods:
+                            m.set_editor_property("modifiers", mods)
+                        if trigs:
+                            m.set_editor_property("triggers", trigs)
+                        break
+                _mcp_imc_store(imc, mappings, where)
+        else:
+            raise ValueError("action: create_action | create_context | map | unmap | info")
+    mcp_asset_lib().save_asset(full)
+    mappings, _ = _mcp_imc_mappings(imc)
+    return {"context": full, "action": action, "mappings": [_mcp_mapping_view(m) for m in mappings]}
+
+
+def _mcp_mesh_subsystem():
+    if hasattr(unreal, "StaticMeshEditorSubsystem"):
+        return unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    return unreal.EditorStaticMeshLibrary
+
+
+_MCP_TRACE = {"default": "CTF_USE_DEFAULT", "simple_and_complex": "CTF_USE_SIMPLE_AND_COMPLEX",
+              "simple_as_complex": "CTF_USE_SIMPLE_AS_COMPLEX", "complex_as_simple": "CTF_USE_COMPLEX_AS_SIMPLE"}
+_MCP_SHAPES = {"box": "BOX", "sphere": "SPHERE", "capsule": "CAPSULE", "ndop10_x": "NDOP10_X",
+               "ndop18": "NDOP18", "ndop26": "NDOP26"}
+
+
+def mcp_static_mesh_settings(path, nanite=None, collision=None, simple_collision=None,
+                             lightmap_resolution=None, convex_hulls=4):
+    """Impostazioni di una Static Mesh: Nanite, complessita' delle collisioni, collisioni
+    semplici (box, sphere, capsule, convex, remove), risoluzione della lightmap."""
+    mesh = _mcp_load(path, unreal.StaticMesh)
+    full = _mcp_normalizza_path_asset(path)
+    sub = _mcp_mesh_subsystem()
+    with mcp_transaction("MCP: mesh %s" % full.rsplit("/", 1)[-1]):
+        if nanite is not None:
+            ns = mesh.get_editor_property("nanite_settings")
+            ns.set_editor_property("enabled", bool(nanite))
+            mesh.set_editor_property("nanite_settings", ns)
+        if collision is not None:
+            flag = _MCP_TRACE.get(str(collision).lower())
+            if flag is None:
+                raise ValueError("collision: %s" % ", ".join(_MCP_TRACE))
+            bs = mesh.get_editor_property("body_setup")
+            bs.set_editor_property("collision_trace_flag", getattr(unreal.CollisionTraceFlag, flag))
+            mesh.set_editor_property("body_setup", bs)
+        if simple_collision is not None:
+            tipo = str(simple_collision).lower()
+            if tipo == "remove":
+                sub.remove_collisions(mesh)
+            elif tipo == "convex":
+                sub.set_convex_decomposition_collisions(mesh, int(convex_hulls), 16, 100000)
+            elif tipo in _MCP_SHAPES:
+                sub.add_simple_collisions(mesh, getattr(unreal.ScriptingCollisionShapeType, _MCP_SHAPES[tipo]))
+            else:
+                raise ValueError("simple_collision: remove, convex, %s" % ", ".join(_MCP_SHAPES))
+        if lightmap_resolution is not None:
+            mesh.set_editor_property("light_map_resolution", int(lightmap_resolution))
+    mcp_asset_lib().save_asset(full)
+    info = {"path": full}
+    for chiave, lettura in (
+        ("nanite", lambda: bool(mesh.get_editor_property("nanite_settings").get_editor_property("enabled"))),
+        ("lods", lambda: int(sub.get_lod_count(mesh))),
+        ("simple_collisions", lambda: int(sub.get_simple_collision_count(mesh))),
+        ("collision", lambda: str(mesh.get_editor_property("body_setup").get_editor_property("collision_trace_flag"))),
+        ("lightmap_resolution", lambda: int(mesh.get_editor_property("light_map_resolution"))),
+    ):
+        try:
+            info[chiave] = lettura()
+        except Exception:  # noqa: BLE001
+            info[chiave] = None
+    return info
+
+
+_MCP_COMPRESSION = {"default": "TC_DEFAULT", "normal": "TC_NORMALMAP", "mask": "TC_MASKS",
+                    "grayscale": "TC_GRAYSCALE", "hdr": "TC_HDR", "ui": "TC_EDITOR_ICON",
+                    "alpha": "TC_ALPHA", "bc7": "TC_BC7", "displacement": "TC_DISPLACEMENTMAP"}
+_MCP_TEX_GROUP = {"world": "TEXTUREGROUP_WORLD", "world_normal": "TEXTUREGROUP_WORLD_NORMAL_MAP",
+                  "character": "TEXTUREGROUP_CHARACTER", "ui": "TEXTUREGROUP_UI", "skybox": "TEXTUREGROUP_SKYBOX",
+                  "vehicle": "TEXTUREGROUP_VEHICLE", "weapon": "TEXTUREGROUP_WEAPON", "effects": "TEXTUREGROUP_EFFECTS"}
+_MCP_MIPS = {"from_group": "TMGS_FROM_TEXTURE_GROUP", "none": "TMGS_NO_MIPMAPS", "sharpen": "TMGS_SHARPEN5",
+             "blur": "TMGS_BLUR5", "simple": "TMGS_SIMPLE_AVERAGE"}
+
+
+def mcp_texture_settings(paths, compression=None, srgb=None, max_size=None, lod_group=None, mips=None):
+    """Impostazioni di una o piu' texture: compressione, sRGB, dimensione massima, gruppo LOD, mip."""
+    fatte = []
+    with mcp_transaction("MCP: texture"):
+        for path in paths:
+            tex = _mcp_load(path)
+            full = _mcp_normalizza_path_asset(path)
+            for valore, tabella, prop, enum in (
+                (compression, _MCP_COMPRESSION, "compression_settings", "TextureCompressionSettings"),
+                (lod_group, _MCP_TEX_GROUP, "lod_group", "TextureGroup"),
+                (mips, _MCP_MIPS, "mip_gen_settings", "TextureMipGenSettings"),
+            ):
+                if valore is None:
+                    continue
+                nome = tabella.get(str(valore).lower())
+                if nome is None:
+                    raise ValueError("%s: %s" % (prop, ", ".join(tabella)))
+                tex.set_editor_property(prop, getattr(getattr(unreal, enum), nome))
+            if srgb is not None:
+                tex.set_editor_property("srgb", bool(srgb))
+            if max_size is not None:
+                tex.set_editor_property("max_texture_size", int(max_size))
+            mcp_asset_lib().save_asset(full)
+            fatte.append({
+                "path": full,
+                "compression": str(tex.get_editor_property("compression_settings")),
+                "srgb": tex.get_editor_property("srgb"),
+                "max_size": tex.get_editor_property("max_texture_size"),
+                "lod_group": str(tex.get_editor_property("lod_group")),
+            })
+    return {"textures": fatte}
+
+
+def mcp_asset_references(path, include_engine=False):
+    """Da cosa dipende un asset e chi lo usa, dall'Asset Registry (anche riferimenti soft)."""
+    full = _mcp_normalizza_path_asset(path)
+    pacchetto = full.split(".")[0]
+    reg = unreal.AssetRegistryHelpers.get_asset_registry()
+    opts = unreal.AssetRegistryDependencyOptions()
+    for nome in ("include_soft_package_references", "include_hard_package_references"):
+        try:
+            opts.set_editor_property(nome, True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def pulisci(lista):
+        out = sorted({str(x) for x in (lista or [])})
+        return out if include_engine else [x for x in out if not x.startswith(("/Script/", "/Engine/"))]
+
+    dipendenze = pulisci(reg.get_dependencies(unreal.Name(pacchetto), opts))
+    referenti = pulisci(reg.get_referencers(unreal.Name(pacchetto), opts))
+    return {"path": pacchetto, "dependencies": dipendenze, "referencers": referenti,
+            "safe_to_delete": not referenti}
+
+
+def mcp_fix_redirectors(folder="/Game"):
+    """Trova gli ObjectRedirector lasciati da rinomina e spostamenti e sistema chi li usa."""
+    folder = str(folder).rstrip("/") or "/Game"
+    lib = mcp_asset_lib()
+    redirector = []
+    for p in lib.list_assets(folder, True, False):
+        p = str(p).split(".")[0]
+        try:
+            classe = str(lib.find_asset_data(p).asset_class_path.asset_name)
+        except Exception:  # noqa: BLE001
+            continue
+        if classe == "ObjectRedirector":
+            redirector.append(p)
+    if redirector:
+        oggetti = [lib.load_asset(p) for p in redirector]
+        mcp_asset_tools().fix_up_referencers([o for o in oggetti if o is not None])
+    return {"folder": folder, "fixed": len(redirector), "redirectors": redirector}
+
+
+_MCP_PP_ALIASES = {
+    "exposure": "auto_exposure_bias", "bloom": "bloom_intensity", "vignette": "vignette_intensity",
+    "saturation": "color_saturation", "contrast": "color_contrast", "gamma": "color_gamma",
+    "temperature": "white_temp", "tint": "white_tint", "grain": "film_grain_intensity",
+    "chromatic_aberration": "scene_fringe_intensity", "motion_blur": "motion_blur_amount",
+    "ao": "ambient_occlusion_intensity", "exposure_min": "auto_exposure_min_brightness",
+    "exposure_max": "auto_exposure_max_brightness",
+}
+_MCP_PP_VECTOR4 = {"color_saturation", "color_contrast", "color_gamma", "color_gain", "color_offset"}
+
+
+def mcp_post_process(settings, label="MCP_PostProcess", unbound=True, priority=None):
+    """Look del livello con un Post Process Volume (lo crea se manca): esposizione, bloom,
+    vignettatura, colore, grana, motion blur... Ogni valore accende anche il suo override."""
+    actor = mcp_actor_by_label(label)
+    creato = False
+    with mcp_transaction("MCP: post process"):
+        if actor is None:
+            actor = mcp_actor_subsystem().spawn_actor_from_class(
+                unreal.PostProcessVolume, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0)
+            )
+            actor.set_actor_label(label)
+            creato = True
+        if unbound is not None:
+            actor.set_editor_property("unbound", bool(unbound))
+        if priority is not None:
+            actor.set_editor_property("priority", float(priority))
+        s = actor.get_editor_property("settings")
+        fatti, errori = {}, {}
+        for chiave, valore in (settings or {}).items():
+            prop = _MCP_PP_ALIASES.get(chiave, chiave)
+            try:
+                if prop in _MCP_PP_VECTOR4 and isinstance(valore, (int, float)):
+                    valore = unreal.Vector4(float(valore), float(valore), float(valore), 1.0)
+                elif isinstance(valore, list) and len(valore) == 4:
+                    valore = unreal.Vector4(*[float(x) for x in valore])
+                s.set_editor_property("override_" + prop, True)
+                s.set_editor_property(prop, mcp_coerce_value(valore) if not hasattr(valore, "x") else valore)
+                fatti[chiave] = prop
+            except Exception as exc:  # noqa: BLE001
+                errori[chiave] = "%s: %s" % (type(exc).__name__, exc)
+        actor.set_editor_property("settings", s)
+    return {"actor": actor.get_actor_label(), "created": creato, "set": fatti, "failed": errori,
+            "aliases": sorted(_MCP_PP_ALIASES)}
+
+
+def _mcp_mat_nodes(materiale):
+    nodi = {}
+    for e in unreal.ObjectIterator(unreal.MaterialExpression):
+        try:
+            if e.get_outer() != materiale:
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        desc = str(e.get_editor_property("desc") or "")
+        if desc.startswith("mcp:"):
+            nodi[desc[4:]] = e
+    return nodi
+
+
+def mcp_material_graph(action, material, node=None, node_class=None, x=-400, y=0, params=None,
+                       from_node=None, from_output="", to_node=None, to_input="", property=None):
+    """Grafo di un materiale nodo per nodo: add_node, set, connect (nodo -> nodo),
+    connect_property (nodo -> Base Color, Roughness...), remove, info. Ricompila e salva."""
+    mat = _mcp_load(material, unreal.Material)
+    full = _mcp_normalizza_path_asset(material)
+    lib = mcp_material_lib()
+    nodi = _mcp_mat_nodes(mat)
+    if action == "info":
+        return {"material": full, "nodes": [
+            {"node": k, "class": v.get_class().get_name() if hasattr(v, "get_class") else type(v).__name__}
+            for k, v in sorted(nodi.items())]}
+
+    def nodo(nome):
+        if nome not in nodi:
+            raise ValueError("Nodo '%s' non trovato in %s. Ci sono: %s" % (nome, full, ", ".join(sorted(nodi)) or "nessuno"))
+        return nodi[nome]
+
+    with mcp_transaction("MCP: grafo %s" % full.rsplit("/", 1)[-1]):
+        if action == "add_node":
+            if not node or not node_class:
+                raise ValueError("servono node (un nome tuo) e node_class (es. 'Constant3Vector', 'Multiply', 'TextureSample')")
+            if node in nodi:
+                raise ValueError("Esiste già un nodo '%s'" % node)
+            nome_classe = str(node_class)
+            if not nome_classe.startswith("MaterialExpression"):
+                nome_classe = "MaterialExpression" + nome_classe
+            cls = getattr(unreal, nome_classe, None)
+            if cls is None:
+                raise ValueError("Classe di nodo sconosciuta: %s" % nome_classe)
+            e = lib.create_material_expression(mat, cls, int(x), int(y))
+            e.set_editor_property("desc", "mcp:%s" % node)
+            nodi[node] = e
+            for k, v in (params or {}).items():
+                e.set_editor_property(k, mcp_coerce_value(v))
+        elif action == "set":
+            e = nodo(node)
+            for k, v in (params or {}).items():
+                e.set_editor_property(k, mcp_coerce_value(v))
+        elif action == "connect":
+            ok = lib.connect_material_expressions(nodo(from_node), str(from_output or ""), nodo(to_node), str(to_input or ""))
+            if ok is False:
+                raise RuntimeError("Collegamento rifiutato: controlla from_output e to_input (es. 'A', 'B', 'RGB')")
+        elif action == "connect_property":
+            nome = "MP_" + str(property or "").upper().replace(" ", "_")
+            prop = getattr(unreal.MaterialProperty, nome, None)
+            if prop is None:
+                raise ValueError("property sconosciuta: %s (es. base_color, roughness, metallic, normal, emissive_color, opacity)" % property)
+            ok = lib.connect_material_property(nodo(from_node or node), str(from_output or ""), prop)
+            if ok is False:
+                raise RuntimeError("Collegamento alla proprietà rifiutato")
+        elif action == "remove":
+            lib.delete_material_expression(mat, nodo(node))
+            nodi.pop(node, None)
+        else:
+            raise ValueError("action: add_node | set | connect | connect_property | remove | info")
+        lib.recompile_material(mat)
+    mcp_asset_lib().save_asset(full)
+    return {"material": full, "action": action, "nodes": sorted(nodi)}

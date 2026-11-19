@@ -26,7 +26,7 @@ The local layer exists because the Remote Control API only works against an
 editor that is **already running**: creating a project, launching it, compiling
 and packaging all have to happen at the process level.
 
-- **176 tools** and **5 resources** — [full reference](docs/TOOLS.md)
+- **184 tools** and **5 resources** — [full reference](docs/TOOLS.md)
 - **435 tests**, none of which need Unreal installed
 - **[Unreal automation notes](docs/UNREAL-NOTES.md)** — the API traps found the hard way
 
@@ -256,7 +256,9 @@ just works. Set `pyremote` or `remotecontrol` to pin one.
 | **Package** | `RunUAT BuildCookRun` → standalone executable, with phase reporting |
 | **Assets** | Import `.glb`/`.gltf`/`.fbx`/`.wav`, list and search the Content Browser |
 | **Levels** | Create and open levels, spawn/move/delete actors, batch spawn, set properties on placed actors |
-| **Materials** | Build material graphs, wire PBR textures, material instances, assign to actors |
+| **Materials** | Build material graphs node by node, wire PBR textures, material instances, assign to actors |
+| **Data and input** | Data Tables (CSV/JSON import and export), Enhanced Input actions, contexts and key mappings |
+| **Asset hygiene** | Nanite, collisions and lightmaps on meshes, texture compression, references, redirector fix-up |
 | **Blueprints** | Create, add components, typed variables with replication, class defaults, reparent, compile |
 | **Networking** | Replication flags, multi-client PIE, project settings |
 | **Audio** | Import wavs, MetaSound sources, Sound Cues |

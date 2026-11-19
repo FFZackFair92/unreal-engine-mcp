@@ -1762,6 +1762,213 @@ CollisionChannel = _FakeEnumType(
 )
 
 
+# ------------------------------------------------------------------ fase 16
+class _EnumNames:
+    """Enum finto: ogni membro vale il proprio nome (TC_NORMALMAP -> "TC_NORMALMAP")."""
+
+    def __init__(self, *nomi):
+        for n in nomi:
+            setattr(self, n, n)
+
+
+class MaterialExpression(FakeObject):
+    pass
+
+
+class _PostProcessSettings(FakeObject):
+    NOTI = {"auto_exposure_bias", "bloom_intensity", "vignette_intensity", "color_saturation", "color_contrast",
+            "color_gamma", "white_temp", "white_tint", "film_grain_intensity", "scene_fringe_intensity",
+            "motion_blur_amount", "ambient_occlusion_intensity", "auto_exposure_min_brightness",
+            "auto_exposure_max_brightness"}
+
+    def set_editor_property(self, name, value):
+        base = name[len("override_"):] if name.startswith("override_") else name
+        if base not in self.NOTI:
+            raise AttributeError("PostProcessSettings non ha la proprietà '%s'" % name)
+        super().set_editor_property(name, value)
+
+
+def _fase16(module, state):
+    import csv as _csv
+    import json as _json
+
+    class Vector4:
+        def __init__(self, x=0.0, y=0.0, z=0.0, w=0.0):
+            self.x, self.y, self.z, self.w = x, y, z, w
+
+        def __eq__(self, other):
+            return isinstance(other, Vector4) and (self.x, self.y, self.z, self.w) == (other.x, other.y, other.z, other.w)
+
+    module.Vector4 = Vector4
+
+    # --- Data Table
+    module.DataTable = type("DataTable", (FakeObject,), {})
+    module.DataTableFactory = type("DataTableFactory", (FakeObject,), {})
+
+    def _righe(dt):
+        return dt._props.setdefault("_rows", [])
+
+    def _da_json(dt, testo):
+        righe = _json.loads(testo)
+        if any("Name" not in r for r in righe):
+            return False
+        dt._props["_rows"] = righe
+        return True
+
+    def _da_csv(dt, percorso):
+        with open(percorso, encoding="utf-8") as fh:
+            lettore = list(_csv.reader(fh))
+        intest = lettore[0]
+        righe = []
+        for r in lettore[1:]:
+            d = dict(zip(intest, r))
+            d["Name"] = d.pop(intest[0])
+            righe.append(d)
+        dt._props["_rows"] = righe
+        return True
+
+    module.DataTableFunctionLibrary = types.SimpleNamespace(
+        export_data_table_to_json_string=lambda dt: _json.dumps(_righe(dt)),
+        fill_data_table_from_json_string=_da_json,
+        fill_data_table_from_csv_file=_da_csv,
+        fill_data_table_from_json_file=lambda dt, p: _da_json(dt, open(p, encoding="utf-8").read()),
+    )
+
+    # --- Enhanced Input
+    module.InputAction = type("InputAction", (FakeObject,), {})
+    module.InputAction_Factory = type("InputAction_Factory", (FakeObject,), {})
+    module.InputActionValueType = _EnumNames("BOOLEAN", "AXIS1D", "AXIS2D", "AXIS3D")
+    module.Key = type("Key", (FakeObject,), {})
+    for nome in ("InputModifierNegate", "InputModifierSwizzleAxis", "InputModifierDeadZone",
+                 "InputModifierScalar", "InputModifierSmooth", "InputTriggerPressed", "InputTriggerReleased",
+                 "InputTriggerHold", "InputTriggerTap", "InputTriggerDown"):
+        setattr(module, nome, type(nome, (FakeObject,), {}))
+
+    class InputMappingContext(FakeObject):
+        def map_key(self, action, key):
+            m = FakeObject(action=action, key=key, modifiers=[], triggers=[])
+            self._props.setdefault("mappings", []).append(m)
+            return FakeObject(action=action, key=key)  # una copia, come la struct del motore
+
+        def unmap_key(self, action, key):
+            nome = key.get_editor_property("key_name")
+            self._props["mappings"] = [
+                m for m in self._props.get("mappings", [])
+                if not (m.get_editor_property("action") is action
+                        and m.get_editor_property("key").get_editor_property("key_name") == nome)
+            ]
+
+        def get_editor_property(self, name):
+            if name == "mappings":
+                return list(self._props.setdefault("mappings", []))
+            return super().get_editor_property(name)
+
+    module.InputMappingContext = InputMappingContext
+    module.InputMappingContext_Factory = type("InputMappingContext_Factory", (FakeObject,), {})
+
+    # --- Static Mesh e texture
+    module.CollisionTraceFlag = _EnumNames("CTF_USE_DEFAULT", "CTF_USE_SIMPLE_AND_COMPLEX",
+                                           "CTF_USE_SIMPLE_AS_COMPLEX", "CTF_USE_COMPLEX_AS_SIMPLE")
+    module.ScriptingCollisionShapeType = _EnumNames("BOX", "SPHERE", "CAPSULE", "NDOP10_X", "NDOP18", "NDOP26")
+
+    class StaticMeshEditorSubsystem:
+        def get_lod_count(self, mesh):
+            return mesh._props.get("_lods", 1)
+
+        def add_simple_collisions(self, mesh, shape):
+            mesh._props.setdefault("_coll", []).append(shape)
+            return len(mesh._props["_coll"]) - 1
+
+        def remove_collisions(self, mesh):
+            mesh._props["_coll"] = []
+            return True
+
+        def set_convex_decomposition_collisions(self, mesh, hulls, verts, precision):
+            mesh._props["_coll"] = ["CONVEX"] * int(hulls)
+            return True
+
+        def get_simple_collision_count(self, mesh):
+            return len(mesh._props.get("_coll", []))
+
+    module.StaticMeshEditorSubsystem = StaticMeshEditorSubsystem
+    module.TextureCompressionSettings = _EnumNames("TC_DEFAULT", "TC_NORMALMAP", "TC_MASKS", "TC_GRAYSCALE",
+                                                   "TC_HDR", "TC_EDITOR_ICON", "TC_ALPHA", "TC_BC7",
+                                                   "TC_DISPLACEMENTMAP")
+    module.TextureGroup = _EnumNames("TEXTUREGROUP_WORLD", "TEXTUREGROUP_WORLD_NORMAL_MAP", "TEXTUREGROUP_CHARACTER",
+                                     "TEXTUREGROUP_UI", "TEXTUREGROUP_SKYBOX", "TEXTUREGROUP_VEHICLE",
+                                     "TEXTUREGROUP_WEAPON", "TEXTUREGROUP_EFFECTS")
+    module.TextureMipGenSettings = _EnumNames("TMGS_FROM_TEXTURE_GROUP", "TMGS_NO_MIPMAPS", "TMGS_SHARPEN5",
+                                              "TMGS_BLUR5", "TMGS_SIMPLE_AVERAGE")
+
+    # --- Asset Registry e redirector
+    class _Registry:
+        def get_dependencies(self, name, opts):
+            return [Name(x) for x in state.setdefault("dependencies", {}).get(str(name), [])]
+
+        def get_referencers(self, name, opts):
+            return [Name(x) for x in state["referencers"].get(str(name), [])]
+
+    module.AssetRegistryHelpers = types.SimpleNamespace(get_asset_registry=lambda: _Registry())
+    module.AssetRegistryDependencyOptions = type("AssetRegistryDependencyOptions", (FakeObject,), {})
+    base_tools = type(module.AssetToolsHelpers.get_asset_tools())
+
+    class AssetTools16(base_tools):
+        def fix_up_referencers(self, oggetti):
+            for path in [p for p, o in list(state["assets"].items()) if o in oggetti]:
+                state["assets"].pop(path)
+                state["asset_classes"].pop(path, None)
+                state.setdefault("redirectors_fixed", []).append(path)
+
+    module.AssetToolsHelpers = types.SimpleNamespace(get_asset_tools=lambda: AssetTools16())
+
+    # --- Post Process Volume
+    module.PostProcessVolume = type("PostProcessVolume", (FakeObject,), {"__unreal_name__": "PostProcessVolume"})
+    spawn_originale = module.EditorActorSubsystem.spawn_actor_from_class
+
+    def spawn16(self, cls, location, rotation):
+        actor = spawn_originale(self, cls, location, rotation)
+        if getattr(cls, "__unreal_name__", None) == "PostProcessVolume":
+            actor.set_editor_property("settings", _PostProcessSettings())
+        return actor
+
+    module.EditorActorSubsystem.spawn_actor_from_class = spawn16
+
+    # --- grafo materiale
+    module.MaterialExpression = MaterialExpression
+    for nome in ("Constant3Vector", "Constant", "Multiply", "Lerp", "TextureSample", "Time", "Sine"):
+        setattr(module, "MaterialExpression" + nome, type("MaterialExpression" + nome, (MaterialExpression,), {}))
+    lib = module.MaterialEditingLibrary
+    crea_originale = lib.create_material_expression
+
+    def crea16(materiale, cls, x, y):
+        nodo = crea_originale(materiale, cls, x, y)
+        nodo.get_outer = lambda: materiale
+        return nodo
+
+    def collega(a, uscita, b, ingresso):
+        state.setdefault("material_node_links", []).append((a.get_editor_property("desc"), uscita,
+                                                            b.get_editor_property("desc"), ingresso))
+        return True
+
+    def cancella(materiale, nodo):
+        materiale._props["_expressions"].remove(nodo)
+
+    lib.create_material_expression = crea16
+    lib.connect_material_expressions = collega
+    lib.delete_material_expression = cancella
+    iteratore_originale = module.ObjectIterator
+
+    class ObjectIterator16(iteratore_originale):
+        def __iter__(self):
+            yield from super().__iter__()
+            for asset in list(state["assets"].values()):
+                for e in getattr(asset, "_props", {}).get("_expressions", []):
+                    if self._cls is None or isinstance(e, self._cls):
+                        yield e
+
+    module.ObjectIterator = ObjectIterator16
+
+
 def build_fake_unreal(tmp_path):
     """Costruisce un modulo `unreal` finto con stato in memoria."""
 
@@ -2823,4 +3030,5 @@ def build_fake_unreal(tmp_path):
         INFINITE="Infinite",
     )
 
+    _fase16(module, state)
     return module
